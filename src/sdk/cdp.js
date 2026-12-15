@@ -15,10 +15,11 @@ const DEFAULT_TIMEOUT_MS = 30_000;
  * context), not_visible, occluded (something else would get the click), unsupported_transform (an OOPIF whose
  * coordinates the SDK cannot map), not_focused (typing would go elsewhere); unsupported: K-Browser cannot do it with
  * trusted input here (and will not fake it from script); dialog_open: a JavaScript dialog opened (the page waits for it);
- * stale_dialog: that dialog is not the one open now; handed_off: the tab is with the user (a hand-off).
+ * stale_dialog: that dialog is not the one open now; handed_off: the tab is with the user (a hand-off); no_file_chooser:
+ * the click that should open a file dialog went in and none came.
  * @typedef {'cdp_error' | 'script_error' | 'result_unknown' | 'disconnected' | 'stale_ref' | 'no_frame'
  * | 'world_unavailable' | 'navigation_failed' | 'timeout' | 'bad_argument' | 'target_changed' | 'not_visible' | 'occluded'
- * | 'unsupported_transform' | 'not_focused' | 'unsupported' | 'dialog_open' | 'stale_dialog' | 'handed_off'} SdkErrorCode */
+ * | 'unsupported_transform' | 'not_focused' | 'unsupported' | 'dialog_open' | 'stale_dialog' | 'handed_off' | 'no_file_chooser'} SdkErrorCode */
 
 export class SdkError extends Error {
   /** @param {SdkErrorCode} code @param {string} message @param {number} [cdpCode] */

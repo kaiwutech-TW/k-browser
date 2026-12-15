@@ -134,7 +134,7 @@ Chrome 載入 clone 裡的 `extension/` 資料夾，更新用 `k-browser update`
 | `wait_for` | 判斷動作成功沒：畫面變了、網站回應了，或業務結果確認了。 |
 | `network` | 分頁裡的請求，可以要回應內容;秘密會遮掉，不給 header。 |
 | `fetch` | 用分頁的 cookie,對分頁自己的網域做 GET 或 HEAD。 |
-| `files` | agent 自己的檔案區：下載進來、從這裡上傳到檔案欄位。 |
+| `files` | agent 自己的檔案區：下載進來、從這裡上傳到檔案欄位；頁面只有上傳按鈕時加 `chooser: true`,由 K-Browser 點按鈕並攔下選檔視窗(不會出現在螢幕上)。 |
 | `webmcp` | 網站自己提供的工具(WebMCP,`document.modelContext`):列出並呼叫。網站標為「有後果」(付款、送出)的工具，要你先在 K-Browser 側欄按**允許**。需要在 Chrome 開啟 WebMCP。 |
 | `screenshot` | 可見頁面或某個元素的 PNG,不會存檔。可以對個別 client 關掉。 |
 | `needs_human` | 把分頁交給你(登入、驗證碼、決定)。agent 在同一輪裡等，你在 K-Browser 小視窗按「**交還**」它就接著做，不用回對話說。如果 agent 中途停了(例如你中斷它),再跟它說一聲做完了。 |

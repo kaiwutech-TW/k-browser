@@ -33,6 +33,10 @@ export const SHIM_PROTOCOL = 1;
 const CLI_PATH = fileURLToPath(new URL('../cli.js', import.meta.url));
 const PACKAGE_JSON = fileURLToPath(new URL('../../package.json', import.meta.url));
 const STOP_MS = 5000; // a worker asked to stop (stdin closed) gets this long before SIGTERM, then as long before SIGKILL
+// Once the agent signals the shim itself it is done waiting: the MCP client library closes stdin, sends SIGTERM 2 s
+// later and SIGKILL 2 s after that. A worker still alive when the shim is killed has nobody left to stop it, and
+// holds the agent's stderr open. So from the first signal on a worker gets SIGTERM at once and SIGKILL this much later.
+const HURRY_MS = 1500;
 const START_MS = 20_000; // initialize, adopt and tools/list of a new worker, each
 const COOLDOWN_MS = [2000, 4000, 8000, 16_000, 30_000]; // between attempts to start a worker that failed to
 const RESEND = new Set(['tools/list']); // requests without side effects: sent again when the worker died before answering
@@ -101,7 +105,9 @@ class Worker {
     /** the initialize exchange is done: notifications from the agent may go to it */
     this.initDone = false;
     this.alive = true;
+    this.hurried = false;
     /** @type {Map<number, Pending>} */ this.pending = new Map();
+    shim.workers.add(this);
     this.proc = spawn(argv[0], argv.slice(1), { stdio: ['pipe', 'pipe', 'inherit'], env });
     /** @type {Promise<void>} */
     this.exited = new Promise((resolve) => {
@@ -110,6 +116,7 @@ class Worker {
         if (done) return;
         done = true;
         this.alive = false;
+        shim.workers.delete(this);
         resolve();
         shim.workerExited(this);
       };
@@ -159,6 +166,16 @@ class Worker {
     clearTimeout(term);
     clearTimeout(kill);
   }
+
+  /** The agent is no longer waiting (it signalled the shim): SIGTERM now (the worker still stops a running flow
+   * first), SIGKILL shortly after. @param {number} [ms] */
+  hurry(ms = HURRY_MS) {
+    if (!this.alive || this.hurried) return;
+    this.hurried = true;
+    this.proc.kill('SIGTERM');
+    const kill = setTimeout(() => this.proc.kill('SIGKILL'), ms);
+    void this.exited.then(() => clearTimeout(kill));
+  }
 }
 
 export class Shim {
@@ -182,6 +199,8 @@ export class Shim {
     /** the agent sent notifications/initialized */
     this.initialized = false;
     /** @type {Worker | null} */ this.worker = null;
+    /** every worker process still alive: the current one, and one being stopped for its replacement @type {Set<Worker>} */
+    this.workers = new Set();
     /** @type {Msg[]} the agent's requests not handed on yet */
     this.queue = [];
     /** @type {any} the worker's last tab table, for the next one */
@@ -390,7 +409,13 @@ export class Shim {
   /** The agent went away: stop the worker. */
   async close() {
     this.closed = true;
-    await this.worker?.stop();
+    await Promise.all([...this.workers].map((w) => w.stop()));
+  }
+
+  /** The agent signalled the shim: every worker is made to go now (Worker.hurry). @param {number} [ms] */
+  hurry(ms) {
+    this.closed = true;
+    for (const w of this.workers) w.hurry(ms);
   }
 }
 
@@ -409,7 +434,8 @@ export async function runShim({ name, port }) {
   await new Promise((resolve) => {
     process.stdin.once('end', resolve);
     process.stdin.once('close', resolve);
-    for (const sig of /** @type {const} */ (['SIGTERM', 'SIGINT', 'SIGHUP'])) process.once(sig, resolve);
+    // a signal, also one that comes while the workers are already being stopped: no more waiting for them
+    for (const sig of /** @type {const} */ (['SIGTERM', 'SIGINT', 'SIGHUP'])) process.on(sig, () => { shim.hurry(); resolve(undefined); });
   });
   await shim.close();
   return 0;

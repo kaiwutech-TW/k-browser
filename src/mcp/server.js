@@ -1054,7 +1054,27 @@ export class McpSession {
         const entry = this.#refAllowed(t, a.ref, before);
         files.existing(this.#area(), a.name); // a clear error here; the bridge checks again and decides the path
         const { actionId } = await t.mark('upload');
-        await t.client.call('KBrowser.setFileInput', { backendNodeId: entry.backendNodeId, name: a.name }, entry.stamp.sessionId);
+        if (a.chooser === true) {
+          // the ref is a button that opens the file dialog: clicked for real, the dialog intercepted and filled
+          try {
+            await t.chooseFile(a.ref, a.name);
+          } catch (err) {
+            if (!(err instanceof SdkError) || err.code === 'disconnected') throw err;
+            // the click may have gone in: the actionId stays with the error, to judge its effects from
+            return { head: { tab: alias, actionId, error: err.code }, page: { message: err.message }, isError: true };
+          }
+          await this.#guard(e, t);
+          return { head: { tab: alias, actionId, uploaded: a.name, via: 'chooser' } };
+        }
+        try {
+          await t.client.call('KBrowser.setFileInput', { backendNodeId: entry.backendNodeId, name: a.name }, entry.stamp.sessionId);
+        } catch (err) {
+          if (err instanceof SdkError && err.code === 'cdp_error' && /not a file input/i.test(err.message)) {
+            throw new ToolError('bad_argument', 'ref is not a file input: nothing was uploaded. If it is a button that opens the file dialog, '
+              + 'call upload again with chooser: true (K-Browser clicks it and fills the dialog, which is never shown)');
+          }
+          throw err;
+        }
         await this.#guard(e, t);
         return { head: { tab: alias, actionId, uploaded: a.name } };
       }
@@ -1445,7 +1465,18 @@ async function serveWithoutClient(name) {
     process.stdin.once('close', resolve);
   });
   await server.close().catch(() => {});
+  leaveSoon();
   return 0;
+}
+
+const LEAVE_MS = 1000;
+/**
+ * The stop is done: the process ends by itself once nothing holds its event loop, and after LEAVE_MS whatever still
+ * does (a socket that is closing, a timer). A worker that stayed could outlive a shim its agent has already killed:
+ * nobody would be left to stop it, and it would keep the agent's stderr open.
+ */
+function leaveSoon() {
+  setTimeout(() => process.exit(0), LEAVE_MS).unref();
 }
 
 /**
@@ -1498,5 +1529,6 @@ export async function serveMcp({ name, port }) {
   await session.stopFlows();
   session.close();
   await server.close().catch(() => {});
+  leaveSoon();
   return 0;
 }

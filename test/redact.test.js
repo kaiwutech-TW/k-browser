@@ -85,8 +85,12 @@ test('numbers that identify a person: national ID, mobile, card (Luhn); other nu
 });
 
 test('hostile input stays fast (no catastrophic backtracking)', () => {
-  const t0 = Date.now();
+  // CPU time, not the clock: with every test file running at once on a busy machine the clock showed over a second
+  // for what takes 50 ms of work; backtracking that blows up costs CPU either way
+  const c0 = process.cpuUsage();
   r.text(`${'a1'.repeat(50_000)} ${'password'.repeat(5_000)}: "${'x'.repeat(50_000)} ${'9 '.repeat(50_000)}`);
   r.text(`${'token:"x '.repeat(20_000)} ${'a="'.repeat(20_000)}`); // many quoted values never closed
-  assert.ok(Date.now() - t0 < 1000, `${Date.now() - t0} ms`);
+  const used = process.cpuUsage(c0);
+  const ms = Math.round((used.user + used.system) / 1000);
+  assert.ok(ms < 1000, `${ms} ms of CPU`);
 });

@@ -13,7 +13,7 @@ description: The tools an agent gets through K-Browser's MCP server.
 | `wait_for` | Decide whether an action worked: the screen changed, the site replied, or the business result is confirmed. |
 | `network` | Requests seen in a tab, with response bodies on request. Secrets masked, no headers. |
 | `fetch` | GET or HEAD on the tab's own origin with the tab's cookies. Cross-origin and redirects are refused. |
-| `files` | The agent's own file area: download into it (up to 25 MB), upload from it into a file input. |
+| `files` | The agent's own file area: download into it (up to 25 MB), upload from it into a file input — or, with `chooser: true`, through an upload button that opens the file dialog (the dialog is intercepted and never shown on screen). |
 | `webmcp` | Tools a site offers itself (WebMCP, `document.modelContext`): list them with their input schemas, call one, or wait for a call the page holds for your approval. A tool the site marks consequential (a payment, a submission) first needs your **Allow** in the K-Browser side panel; K-Browser enforces it for every client. Needs WebMCP turned on in `chrome://flags`. |
 | `screenshot` | PNG of the visible page or one element. Never stored. Can be turned off per client. |
 | `needs_human` | Hand a tab to you (login, captcha, decision). The agent waits in the same turn and goes on as soon as you press **Return** (交還) in the K-Browser popup; no need to come back to the chat. If the agent stopped meanwhile (you interrupted it), tell it you are done. |

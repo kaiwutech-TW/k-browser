@@ -34,6 +34,8 @@ import { VERSION } from './version.js';
 export const DEFAULT_CONTEXT = 'k-browser-default';
 const EXT_TIMEOUT_MS = 120_000;
 const MAX_IN_FLIGHT = 1000; // commands awaiting the extension at once
+/** How long a tab waits for the file dialog of KBrowser.armFileChooser before the bridge ends the interception by itself. */
+const CHOOSER_ARM_MS = 15_000;
 const OUTBOX_MESSAGES = 10_000; // messages queued for one client before it is considered stuck
 const OUTBOX_BYTES = 64 * 1024 * 1024;
 export const SESSION_NOT_FOUND = { code: -32001, message: 'Session with given id not found.' };
@@ -304,12 +306,15 @@ export class CdpConn {
 const mineIds = (targets, slot) => [...targets.values()].filter((t) => t.slot === slot).map((t) => t.targetId);
 
 /** @typedef {(line: string) => void} Log */
+/** A file dialog awaited on a tab (KBrowser.armFileChooser): whose it is, the session and frame it must come from, the
+ * file to put in. ending: its outcome is being settled.
+ * @typedef {{ conn: CdpConn, sid: string, child: string | null, name: string, frameId: string, ending: boolean, timer: NodeJS.Timeout }} ChooserArm */
 /** @type {Log} */
 const stderr = (line) => console.error(line);
 
 export class Relay {
-  /** @param {{ log?: Log, handoffTtlMs?: number, activity?: Activity }} [o] every log line goes through here (never a URL or token) */
-  constructor({ log = stderr, handoffTtlMs, activity = new Activity() } = {}) {
+  /** @param {{ log?: Log, handoffTtlMs?: number, chooserArmMs?: number, activity?: Activity }} [o] every log line goes through here (never a URL or token) */
+  constructor({ log = stderr, handoffTtlMs, chooserArmMs = CHOOSER_ARM_MS, activity = new Activity() } = {}) {
     this.log = log;
     /** @type {Map<string, Slot>} profileId -> its slot */
     this.slots = new Map();
@@ -355,6 +360,11 @@ export class Relay {
      * @type {Map<number, Map<string, { consequential: boolean, reg: number }>>} */
     this.webmcpTools = new Map();
     this.webmcpRegs = 0;
+    /** file dialogs awaited (KBrowser.armFileChooser), at most one per tab: while one is here Chrome intercepts that
+     * session's file choosers, and every way out of here switches the interception off again
+     * @type {Map<number, ChooserArm>} */
+    this.choosers = new Map();
+    this.chooserArmMs = chooserArmMs;
     /** what each client did (activity.js), for the side panel */
     this.activity = activity;
     this.panelResults = 0;
@@ -896,6 +906,7 @@ export class Relay {
   /** @param {number} tabId @param {string | null} child @param {string} method @param {Record<string, any>} params */
   #debuggerEvent(tabId, child, method, params) {
     if (method === 'WebMCP.toolsAdded' || method === 'WebMCP.toolsRemoved') this.#webmcpTools(tabId, method, params);
+    if (method === 'Page.fileChooserOpened') this.#fileChooserOpened(tabId, child, params);
     const t = this.byTab.get(tabId);
     if (t) this.observe.event(t.targetId, t.owner, child, method, params);
     if (method === 'Inspector.targetCrashed' && t) {
@@ -930,6 +941,11 @@ export class Relay {
    * passed on as kbReason (not a CDP field: clients that do not know it ignore it) */
   #debuggerDetached(tabId, reason) {
     this.attached.delete(tabId);
+    const arm = this.choosers.get(tabId); // the interception went with the debugger
+    if (arm) {
+      clearTimeout(arm.timer);
+      this.choosers.delete(tabId);
+    }
     const targetId = this.byTab.get(tabId)?.targetId ?? '';
     this.observe.disabled(targetId, undefined, 'the debugger detached');
     for (const conn of this.conns) {
@@ -1021,6 +1037,7 @@ export class Relay {
     this.conns.delete(conn);
     this.#pushState();
     const tabs = new Set([...conn.sessions.values()].map((s) => s.tabId));
+    for (const [tabId, arm] of [...this.choosers]) if (arm.conn === conn) await this.#endChooser(tabId, arm, null);
     for (const tabId of tabs) this.observe.disabled(this.byTab.get(tabId)?.targetId ?? '', undefined, 'the client disconnected');
     conn.sessions.clear();
     for (const tabId of tabs) await this.#maybeDetach(tabId);
@@ -1144,6 +1161,11 @@ export class Relay {
     const s = conn.sessions.get(sid);
     if (!s) throw new CdpError(SESSION_NOT_FOUND.message, SESSION_NOT_FOUND.code);
     if (method === 'KBrowser.setFileInput') return this.#setFileInput(conn, s, params);
+    if (method === 'KBrowser.armFileChooser') return this.#armFileChooser(conn, s, params);
+    if (method === 'KBrowser.disarmFileChooser') {
+      const arm = this.choosers.get(s.tabId);
+      return { disarmed: !!arm && arm.conn === conn && await this.#endChooser(s.tabId, arm, null) };
+    }
     const denied = policy.check(method, params);
     if (denied) throw new CdpError(denied, -32000, { refused: true });
     if (method === 'WebMCP.invokeTool') params = this.#checkInvoke(conn, s, params);
@@ -1173,6 +1195,81 @@ export class Relay {
     }
     return this.#tabCall(s.tabId, 'dbg.send', { sessionId: s.child, method: 'DOM.setFileInputFiles',
       params: { files: [file], backendNodeId: p.backendNodeId } });
+  }
+
+  /**
+   * KBrowser.armFileChooser { name, frameId }: for an upload button that opens the file dialog (its file input is
+   * hidden, or made at the click). The bridge has Chrome intercept the next file chooser this session's page opens, so
+   * it is never shown on the user's screen, puts the named file of the caller's own file area into the input behind
+   * it, and ends the interception: once filled, once a chooser came that is not filled (another frame's, or one with
+   * no input), on KBrowser.disarmFileChooser, a hand-off, the client leaving, or after CHOOSER_ARM_MS. What happened
+   * comes as the event KBrowser.fileChooserDone. Page.setInterceptFileChooserDialog itself stays refused to clients:
+   * left on, the tab would swallow every file dialog, the user's own too. Page is enabled on the session first: without
+   * it Chrome intercepts the dialog and reports nothing (Chrome for Testing 160), which would end here as a timeout.
+   * @param {CdpConn} conn @param {Session} s @param {Record<string, any>} p
+   */
+  async #armFileChooser(conn, s, p) {
+    if (typeof p.frameId !== 'string' || !p.frameId) throw new CdpError('frameId: the frame the file dialog is expected from');
+    try {
+      files.existing(conn.principal.id, p.name);
+    } catch (e) {
+      throw new CdpError(e instanceof Error ? e.message : String(e), -32000, { refused: true });
+    }
+    if (this.choosers.has(s.tabId)) throw new CdpError('a file dialog is already awaited on this tab', -32000, { refused: true });
+    /** @type {ChooserArm} */
+    const arm = { conn, sid: s.sid, child: s.child, name: p.name, frameId: p.frameId, ending: false,
+      timer: setTimeout(() => this.#spawn(this.#endChooser(s.tabId, arm, { filled: false, reason: 'timeout' }).then(() => {})), this.chooserArmMs) };
+    arm.timer.unref();
+    this.choosers.set(s.tabId, arm); // before the first await: a second arm on the tab is refused from now on
+    try {
+      await this.#tabCall(s.tabId, 'dbg.send', { sessionId: s.child, method: 'Page.enable', params: {} });
+      await this.#tabCall(s.tabId, 'dbg.send', { sessionId: s.child, method: 'Page.setInterceptFileChooserDialog', params: { enabled: true } });
+    } catch (e) {
+      await this.#endChooser(s.tabId, arm, null); // it may have been switched on all the same
+      throw e;
+    }
+    return { armed: true, timeoutMs: this.chooserArmMs };
+  }
+
+  /** Page.fileChooserOpened on a tab: the one awaited is filled, any other of an armed session is only reported.
+   * @param {number} tabId @param {string | null} child @param {Record<string, any>} params */
+  #fileChooserOpened(tabId, child, params) {
+    const arm = this.choosers.get(tabId);
+    if (!arm || arm.child !== child) return;
+    this.#spawn(this.#endChooser(tabId, arm, async () => {
+      // only the frame the client clicked in: a chooser another frame opened in that moment is not what it meant
+      if (params.frameId !== arm.frameId) return { filled: false, reason: 'other_frame' };
+      // showOpenFilePicker and the like: no input element to fill
+      if (!Number.isInteger(params.backendNodeId)) return { filled: false, reason: 'no_input' };
+      const file = files.existing(arm.conn.principal.id, arm.name); // decided again now, as for KBrowser.setFileInput
+      await this.#tabCall(tabId, 'dbg.send', { sessionId: arm.child, method: 'DOM.setFileInputFiles', params: { files: [file], backendNodeId: params.backendNodeId } });
+      return { filled: true, multiple: params.mode === 'selectMultiple' };
+    }).then(() => {}));
+  }
+
+  /**
+   * End an awaited file dialog, once: `settle` decides the outcome (filling the input is part of it), the
+   * interception is switched off, and the outcome goes to the client as KBrowser.fileChooserDone (null: nothing to
+   * tell). The arm stays in the table until the interception is off, so another arm cannot start under it.
+   * @param {number} tabId @param {ChooserArm} arm @param {Record<string, any> | null | (() => Promise<Record<string, any>>)} settle
+   * @returns {Promise<boolean>} false: already ended, or being ended by someone else
+   */
+  async #endChooser(tabId, arm, settle) {
+    if (this.choosers.get(tabId) !== arm || arm.ending) return false;
+    arm.ending = true;
+    clearTimeout(arm.timer);
+    /** @type {Record<string, any> | null} */ let outcome;
+    try {
+      outcome = typeof settle === 'function' ? await settle() : settle;
+    } catch (e) {
+      outcome = { filled: false, reason: 'failed', message: e instanceof Error ? e.message : String(e) };
+    }
+    if (this.choosers.get(tabId) === arm) { // still attached (a detach removes it, and the interception with it)
+      await this.#tabCall(tabId, 'dbg.send', { sessionId: arm.child, method: 'Page.setInterceptFileChooserDialog', params: { enabled: false } }).catch(() => {});
+      if (this.choosers.get(tabId) === arm) this.choosers.delete(tabId);
+    }
+    if (outcome && this.conns.has(arm.conn) && arm.conn.sessions.has(arm.sid)) arm.conn.emit('KBrowser.fileChooserDone', outcome, arm.sid);
+    return true;
   }
 
   /** @param {CdpConn} conn @param {string | undefined} targetId */
@@ -1251,7 +1348,11 @@ export class Relay {
         const t = this.#owned(conn, p.targetId);
         if (t.closing) throw new CdpError('the tab is being closed: no hand-off');
         try {
-          return view(this.handoffs.request(conn.client, t, p.reason));
+          const h = this.handoffs.request(conn.client, t, p.reason);
+          // the tab is the user's now: their own file dialogs must open
+          const arm = this.choosers.get(t.tabId);
+          if (arm) await this.#endChooser(t.tabId, arm, { filled: false, reason: 'handed_off' });
+          return view(h);
         } catch (e) {
           throw new CdpError(e instanceof Error ? e.message : String(e));
         }

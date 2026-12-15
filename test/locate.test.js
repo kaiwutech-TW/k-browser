@@ -14,6 +14,7 @@ import { launcherMain, otherInstalls } from '../src/launcher.js';
 import { appCli, appDir, appPackage, compareVersions, everInstalled, identity, recover, swapIn, usable } from '../src/locate.js';
 import { update } from '../src/update.js';
 import { VERSION } from '../src/version.js';
+import { packedInfo } from './fakes.js';
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-locate-'));
 const saved = { home: process.env.HOME, kb: process.env.KBROWSER_HOME, spec: process.env.KBROWSER_PACKAGE_SPEC };
@@ -36,7 +37,7 @@ fs.writeFileSync(process.env.KB_OUT, JSON.stringify({ argv: process.argv.slice(2
   locked: fs.existsSync(path.join(process.env.KBROWSER_HOME, 'install.lock')) }));
 process.exit(Number(process.env.KB_CODE || 0));\n`);
   const packed = execFileSync('npm', ['pack', '--json', '--pack-destination', scratch], { cwd: dir, encoding: 'utf8' });
-  fs.renameSync(path.join(scratch, JSON.parse(packed)[0].filename), file);
+  fs.renameSync(path.join(scratch, packedInfo(packed).filename), file);
   return file;
 }
 

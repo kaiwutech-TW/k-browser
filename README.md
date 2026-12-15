@@ -165,7 +165,7 @@ The reloaded extension counts as a new Chrome profile; to give it its old name, 
 | `wait_for` | Decide whether an action worked: the screen changed, the site replied, or the business result is confirmed. |
 | `network` | Requests seen in a tab, with response bodies on request; secrets masked, no headers. |
 | `fetch` | GET or HEAD on the tab's own origin with the tab's cookies. |
-| `files` | The agent's own file area: download into it, upload from it into a file input. |
+| `files` | The agent's own file area: download into it, upload from it into a file input — or, with `chooser: true`, through an upload button that opens the file dialog (the dialog is intercepted and never shown). |
 | `webmcp` | Tools a site offers itself (WebMCP, `document.modelContext`): list and call them. A tool the site marks consequential (a payment, a submission) first needs your **Allow** in the K-Browser side panel. Needs WebMCP turned on in Chrome. |
 | `screenshot` | PNG of the visible page or one element; never stored. Can be turned off per client. |
 | `needs_human` | Hand a tab to you (login, captcha, decision). The agent waits in the same turn and goes on as soon as you press **Return** (交還) in the K-Browser popup; no need to come back to the chat. If the agent stopped meanwhile (you interrupted it), tell it you are done. |

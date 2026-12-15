@@ -1,13 +1,14 @@
 // @ts-check
 // A stand-in for `k-browser mcp-worker`, for the shim's tests. It logs every message it gets (one JSON line each, with
-// its pid) to FAKE_LOG, and reads FAKE_CTRL (JSON) when it starts: { fail, protocol, tools }.
+// its pid) to FAKE_LOG, and reads FAKE_CTRL (JSON) when it starts: { fail, protocol, tools, stubborn }.
+//   stubborn: it does not go when its stdin closes or on SIGTERM (a worker stuck in its stop): only SIGKILL ends it.
 //   tools/call echo: answers at once with its pid; slow: after args.ms; tab: reports a tab table first; die: exits unanswered.
 //   A cancelled slow call is never answered (as the MCP SDK does).
 
 import fs from 'node:fs';
 
 const log = (/** @type {any} */ m) => fs.appendFileSync(String(process.env.FAKE_LOG), `${JSON.stringify({ pid: process.pid, ...m })}\n`);
-/** @type {{ fail?: boolean, protocol?: string, tools?: string[] }} */
+/** @type {{ fail?: boolean, protocol?: string, tools?: string[], stubborn?: boolean }} */
 let ctrl = {};
 try { ctrl = JSON.parse(fs.readFileSync(String(process.env.FAKE_CTRL), 'utf8')); } catch { /* defaults */ }
 log({ started: true });
@@ -45,4 +46,9 @@ process.stdin.on('data', (d) => {
     }
   }
 });
-process.stdin.on('end', () => process.exit(0));
+if (ctrl.stubborn) {
+  process.on('SIGTERM', () => log({ sigterm: true }));
+  setInterval(() => {}, 1000);
+} else {
+  process.stdin.on('end', () => process.exit(0));
+}

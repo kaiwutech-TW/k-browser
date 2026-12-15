@@ -21,6 +21,13 @@ export async function until(pred, ms = 2000) {
   return pred();
 }
 
+/** What `npm pack --json` printed about the one package it packed: an array of packages up to npm 11, an object keyed
+ * by the package name from npm 12 on. @param {string} out @returns {{ filename: string, files: { path: string }[] }} */
+export function packedInfo(out) {
+  const j = JSON.parse(out);
+  return Array.isArray(j) ? j[0] : /** @type {any} */ (Object.values(j)[0]);
+}
+
 export const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
 
 /** The Kav checkout tests run against: KBROWSER_TEST_KAV, or a Kav-test / kav-fastwebagent checkout next to this repo

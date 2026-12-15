@@ -29,6 +29,7 @@ const BIN = randomBytes(3 * 1024 * 1024 + 17);
 /** @type {string} */ let home;
 /** @type {string} */ let A;
 /** @type {string} */ let B;
+/** @type {string} */ let C;
 let hitsOnB = 0;
 
 /** @param {(req: http.IncomingMessage, res: http.ServerResponse) => void} h */
@@ -46,6 +47,12 @@ before(async () => {
   // B: another origin, allowed by the policy — and still never to receive a request
   const portB = await serve((req, res) => { hitsOnB++; res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }).end('{"from":"B"}'); });
   B = `http://localhost:${portB}`;
+  // C: another site again, for a cross-origin iframe with its own upload button (B must stay at 0 requests)
+  const portC = await serve((req, res) => res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><meta charset="utf-8">
+    <button id="c" style="width:180px;height:50px">框架上傳</button><input type="file" id="fc" style="display:none">
+    <script>fc.addEventListener('change', (e) => parent.postMessage('C got ' + e.target.files[0].name + ' ' + e.target.files[0].size, '*'));
+      c.onclick = () => fc.click();</script>`));
+  C = `http://localhost:${portC}`;
   const portA = await serve((req, res) => {
     const route = (req.url ?? '').split('?')[0];
     if (route === '/api/me') return void res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ cookie: req.headers.cookie ?? null }));
@@ -58,6 +65,29 @@ before(async () => {
       const piece = Buffer.alloc(256 * 1024, 120);
       const timer = setInterval(() => res.write(piece), 2);
       return void res.on('close', () => clearInterval(timer));
+    }
+    if (route === '/inner') {
+      return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><meta charset="utf-8"><input type="file" id="fi" style="display:none">
+        <script>fi.addEventListener('change', () => { parent.document.getElementById('out').textContent = 'INNER got a file'; });</script>`);
+    }
+    if (route === '/up') {
+      // upload buttons with no file input to point at: hidden, made at the click, in another frame, in another site's frame
+      return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><meta charset="utf-8"><title>up</title>
+        <button id="a">選擇影片</button> <button id="b">臨時欄位</button> <button id="n">沒有選檔</button> <button id="o">別的框架</button>
+        <input type="file" id="fa" style="display:none" accept="video/*,text/plain">
+        <p id="out"></p>
+        <iframe id="same" src="/inner" style="width:10px;height:10px;border:0"></iframe>
+        <iframe src="${C}/" style="width:260px;height:90px;border:0"></iframe>
+        <script>
+          const out = document.getElementById('out');
+          const show = (tag) => async (e) => { const f = e.target.files[0]; out.textContent = tag + ' got ' + f.name + ' ' + f.size + ' ' + (await f.text()).slice(0, 20); };
+          fa.addEventListener('change', show('A'));
+          a.onclick = () => fa.click();
+          b.onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.addEventListener('change', show('B')); i.click(); };
+          n.onclick = () => { out.textContent = 'N clicked'; };
+          o.onclick = () => document.getElementById('same').contentDocument.getElementById('fi').click();
+          addEventListener('message', (e) => { out.textContent = String(e.data); });
+        </script>`);
     }
     if (route === '/big.bin') return void res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(Buffer.alloc(26 * 1024 * 1024));
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': 'pref=dark; Path=/' }).end(`<!doctype html><meta charset="utf-8"><title>p5c</title>
@@ -192,4 +222,115 @@ test('raw CDP clients: DOM.setFileInputFiles stays refused; KBrowser.setFileInpu
   await assert.rejects(cdp.call('KBrowser.setFileInput', { name: '../../outside.txt', backendNodeId: node.backendNodeId }, sessionId), /plain file name/);
   await cdp.call('KBrowser.setFileInput', { name: 'hello.txt', backendNodeId: node.backendNodeId }, sessionId);
   await cdp.close();
+});
+
+/** The upload page, its snapshot, and a reader of what the page says it got. */
+async function uploadPage() {
+  const dir = path.join(home, 'files', 'p-p5c-test');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'hello.txt'), 'hello from the area', { mode: 0o600 });
+  const r = await m.call('tabs', { action: 'open', url: `${A}/up` });
+  assert.equal(r.isError, false, r.text);
+  const t = /** @type {string} */ (r.head.tab);
+  /** @param {RegExp} want */
+  const shows = async (want) => {
+    /** @type {string} */ let out = '';
+    for (let i = 0; i < 25 && !want.test(out); i++) {
+      out = (await m.call('read', { tab: t, selector: '#out' })).text;
+      if (!want.test(out)) await new Promise((res) => setTimeout(res, 200));
+    }
+    return out;
+  };
+  /** the page as it is now (a ref's frame must still be the one of its snapshot) @param {RegExp} line */
+  const ref = async (line) => refIn(String((await m.call('snapshot', { tab: t })).page), line);
+  return { t, shows, ref };
+}
+
+test('files upload with chooser: an upload button whose file input is hidden, or made at the click, gets the file; the dialog is intercepted', { skip }, async () => {
+  const { t, shows, ref } = await uploadPage();
+  // without chooser a button is refused, with the way to do it, and is not clicked
+  const plain = await m.call('files', { action: 'upload', tab: t, ref: await ref(/選擇影片/), name: 'hello.txt' });
+  assert.deepEqual([plain.isError, plain.head.error], [true, 'bad_argument'], plain.text);
+  assert.match(plain.head.message, /chooser: true/);
+  const up = await m.call('files', { action: 'upload', tab: t, ref: await ref(/選擇影片/), name: 'hello.txt', chooser: true });
+  assert.equal(up.isError, false, up.text);
+  assert.deepEqual([up.head.uploaded, up.head.via, typeof up.head.actionId], ['hello.txt', 'chooser', 'string']);
+  assert.match(await shows(/A got/), /A got hello\.txt 19 hello from the area/);
+  // an input that exists only from the click on, never in the document
+  const made = await m.call('files', { action: 'upload', tab: t, ref: await ref(/臨時欄位/), name: 'hello.txt', chooser: true });
+  assert.equal(made.isError, false, made.text);
+  assert.match(await shows(/B got/), /B got hello\.txt 19 hello from the area/);
+  // a file outside the area is refused before anything is clicked
+  const bad = await m.call('files', { action: 'upload', tab: t, ref: await ref(/沒有選檔/), name: '../outside.txt', chooser: true });
+  assert.equal(bad.isError, true);
+  assert.match(await shows(/B got/), /B got/, 'the button was not clicked');
+  assert.equal(bridge.relay.choosers.size, 0);
+});
+
+test('files upload with chooser: no dialog is no_file_chooser (the click went in); another frame\'s dialog is not filled; the interception always ends', { skip }, async () => {
+  const { t, shows, ref } = await uploadPage();
+  const none = await m.call('files', { action: 'upload', tab: t, ref: await ref(/沒有選檔/), name: 'hello.txt', chooser: true });
+  assert.deepEqual([none.isError, none.head.error, typeof none.head.actionId], [true, 'no_file_chooser', 'string'], none.text);
+  assert.match(await shows(/N clicked/), /N clicked/);
+  assert.equal(bridge.relay.choosers.size, 0);
+  // the button is in the main frame, the input it clicks in an iframe: not the frame that was clicked in
+  const other = await m.call('files', { action: 'upload', tab: t, ref: await ref(/別的框架/), name: 'hello.txt', chooser: true });
+  assert.deepEqual([other.isError, other.head.error], [true, 'unsupported'], other.text);
+  assert.match(other.text, /another frame/);
+  await new Promise((res) => setTimeout(res, 500));
+  assert.match(await shows(/N clicked/), /N clicked/, 'the other frame\'s input got no file');
+  assert.equal(bridge.relay.choosers.size, 0);
+  // and the tab still uploads afterwards
+  const up = await m.call('files', { action: 'upload', tab: t, ref: await ref(/選擇影片/), name: 'hello.txt', chooser: true });
+  assert.equal(up.isError, false, up.text);
+  assert.match(await shows(/A got/), /A got hello\.txt 19/);
+});
+
+test('files upload with chooser: a button inside another site\'s iframe (its own process)', { skip }, async () => {
+  const { t, shows, ref } = await uploadPage();
+  const up = await m.call('files', { action: 'upload', tab: t, ref: await ref(/框架上傳/), name: 'hello.txt', chooser: true });
+  assert.equal(up.isError, false, up.text);
+  assert.match(await shows(/C got/), /C got hello\.txt 19/);
+  assert.equal(bridge.relay.choosers.size, 0);
+});
+
+test('raw CDP clients: intercepting file dialogs stays refused; KBrowser.armFileChooser takes a plain name, one at a time, and can be disarmed', { skip }, async () => {
+  const cdp = await new FakeCdp(bridge.base, TOKEN).connect();
+  const { targetId } = await cdp.call('Target.createTarget', { url: `${A}/up`, background: true });
+  const { sessionId } = await cdp.call('Target.attachToTarget', { targetId, flatten: true });
+  for (let i = 0; i < 50 && (await cdp.call('Runtime.evaluate', { expression: 'document.readyState' }, sessionId)).result.value !== 'complete'; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  // Page is not enabled by this client: the bridge does it when it arms, or Chrome would report no file dialog
+  const { frameTree } = await cdp.call('Page.getFrameTree', {}, sessionId);
+  const frameId = frameTree.frame.id;
+  await assert.rejects(cdp.call('Page.setInterceptFileChooserDialog', { enabled: true }, sessionId), /not allowed/);
+  await assert.rejects(cdp.call('KBrowser.armFileChooser', { name: '../../outside.txt', frameId }, sessionId), /plain file name/);
+  await assert.rejects(cdp.call('KBrowser.armFileChooser', { name: 'hello.txt' }, sessionId), /frameId/);
+  assert.equal(bridge.relay.choosers.size, 0);
+  assert.equal((await cdp.call('KBrowser.armFileChooser', { name: 'hello.txt', frameId }, sessionId)).armed, true);
+  await assert.rejects(cdp.call('KBrowser.armFileChooser', { name: 'hello.txt', frameId }, sessionId), /already awaited/);
+  assert.deepEqual(await cdp.call('KBrowser.disarmFileChooser', {}, sessionId), { disarmed: true });
+  assert.deepEqual(await cdp.call('KBrowser.disarmFileChooser', {}, sessionId), { disarmed: false });
+  // disarmed means the interception is off: a click on the upload button now makes Chrome report no chooser
+  const click = async () => {
+    const { result } = await cdp.call('Runtime.evaluate', { expression: "JSON.stringify((({ x, y, width, height }) => [x + width / 2, y + height / 2])(document.getElementById('a').getBoundingClientRect()))", returnByValue: true }, sessionId);
+    const [x, y] = JSON.parse(result.value);
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+      await cdp.call('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 }, sessionId);
+    }
+  };
+  await click();
+  await new Promise((r) => setTimeout(r, 700));
+  assert.equal(cdp.named('Page.fileChooserOpened').length, 0);
+  // armed, the same click is intercepted, filled by the bridge and reported; nothing stays armed
+  await cdp.call('KBrowser.armFileChooser', { name: 'hello.txt', frameId }, sessionId);
+  await click();
+  assert.ok(await until(() => cdp.named('KBrowser.fileChooserDone').length === 1, 5000));
+  assert.deepEqual(cdp.named('KBrowser.fileChooserDone')[0].params, { filled: true, multiple: false });
+  assert.ok(await until(() => bridge.relay.choosers.size === 0, 2000));
+  // a client that leaves while armed takes its interception with it
+  await cdp.call('KBrowser.armFileChooser', { name: 'hello.txt', frameId }, sessionId);
+  await cdp.close();
+  assert.ok(await until(() => bridge.relay.choosers.size === 0, 3000));
 });

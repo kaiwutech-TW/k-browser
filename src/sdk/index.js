@@ -403,6 +403,12 @@ export class Tab {
     return this.#labelled(`drop text into ${this.#what(ref)} (${[...String(text)].length} chars)`, () => act.drop(this, ref, text, o));
   }
 
+  /** Click an upload button and put a file of the client's file area into the file dialog it opens (which is never
+   * shown). @param {string} ref @param {string} name a plain name in the file area @param {act.ActOptions} [o] */
+  chooseFile(ref, name, o) {
+    return this.#labelled(`upload a file through ${this.#what(ref)}`, () => act.chooseFile(this, ref, name, o));
+  }
+
   /** Press a key or combination on whatever has focus. @param {string} combo @param {{ fast?: boolean }} [o] */
   key(combo, o) {
     return this.#labelled(`press ${String(combo).slice(0, 40)}`, () => act.key(this, combo, o));

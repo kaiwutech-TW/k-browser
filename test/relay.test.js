@@ -10,6 +10,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import WebSocket from 'ws';
 import { mac, transcript } from '../extension/protocol.js';
 import * as auth from '../src/auth.js';
+import * as files from '../src/files.js';
 import { CdpConn, ExtensionLink } from '../src/relay.js';
 import { startBridge } from '../src/server.js';
 import { FakeCdp, FakeExtension, OPEN, sleep, until } from './fakes.js';
@@ -154,6 +155,7 @@ const refused = [
   ['Network.getAllCookies', {}],
   ['Storage.clearDataForOrigin', { origin: 'https://bank.example', storageTypes: 'all' }],
   ['DOM.setFileInputFiles', { files: ['/etc/passwd'], nodeId: 1 }],
+  ['Page.setInterceptFileChooserDialog', { enabled: true }], // only the bridge's own, for KBrowser.armFileChooser
   ['Page.setDownloadBehavior', { behavior: 'allow', downloadPath: '/tmp' }],
   ['Browser.close', {}],
   ['Target.createTarget', { url: 'https://example.com' }],
@@ -979,4 +981,87 @@ test('an extension reconnect while a create waits for the window lock sends it t
   await first;
   assert.equal(a.sent.filter(([op]) => op === 'tabs.create').length, 1, 'the old link got only the first create');
   assert.ok(!b.sent.some(([op]) => op === 'tabs.create'), 'the new link never got the stale create');
+});
+
+// ---------- file dialogs (KBrowser.armFileChooser) ----------
+
+/** A client with hello.txt in its file area, a tab, and what the extension was sent about file dialogs. */
+async function armable() {
+  const ext = await online();
+  const cdp = await client();
+  const { targetId, sessionId } = await openTab(cdp);
+  const principal = [...bridge.relay.conns][0].principal.id;
+  const file = path.join(files.areaOf(principal), 'hello.txt');
+  fs.writeFileSync(file, 'hello', { mode: 0o600 });
+  /** @returns {any[]} the interception switches and file inputs set, in the order sent */
+  const sent = () => ext.calls.filter(([op, a]) => op === 'dbg.send' && ['Page.setInterceptFileChooserDialog', 'DOM.setFileInputFiles'].includes(a.method))
+    .map(([, a]) => (a.method === 'DOM.setFileInputFiles' ? ['set', a.params] : ['intercept', a.params.enabled]));
+  /** @param {Record<string, any>} params @param {string} [child] */
+  const opened = (params, child) => ext.event('dbg.event', { tabId: [...ext.tabs.keys()][0], ...(child ? { sessionId: child } : {}), method: 'Page.fileChooserOpened', params });
+  const done = () => cdp.named('KBrowser.fileChooserDone').map((e) => e.params);
+  return { ext, cdp, targetId, sessionId, file, sent, opened, done };
+}
+
+test('armFileChooser: the awaited dialog is filled from the file area, then the interception ends', async () => {
+  const { cdp, sessionId, file, sent, opened, done } = await armable();
+  assert.deepEqual(await cdp.call('KBrowser.armFileChooser', { name: 'hello.txt', frameId: 'F1' }, sessionId), { armed: true, timeoutMs: 15000 });
+  assert.deepEqual(sent(), [['intercept', true]]);
+  opened({ frameId: 'F1', mode: 'selectMultiple', backendNodeId: 7 });
+  assert.ok(await until(() => done().length === 1));
+  assert.deepEqual(done(), [{ filled: true, multiple: true }]);
+  assert.deepEqual(sent(), [['intercept', true], ['set', { files: [file], backendNodeId: 7 }], ['intercept', false]]);
+  assert.equal(bridge.relay.choosers.size, 0);
+  // a dialog nobody awaits is left alone
+  opened({ frameId: 'F1', mode: 'selectSingle', backendNodeId: 8 });
+  await sleep(50);
+  assert.equal(sent().length, 3);
+  assert.equal(done().length, 1);
+});
+
+test('armFileChooser: a dialog from another frame, or one with no input, is not filled; one from another session is not the one awaited', async () => {
+  const { cdp, sessionId, sent, opened, done } = await armable();
+  await cdp.call('KBrowser.armFileChooser', { name: 'hello.txt', frameId: 'F1' }, sessionId);
+  opened({ frameId: 'F1', mode: 'selectSingle', backendNodeId: 7 }, 'CHILD-SESSION'); // another process's frame
+  await sleep(50);
+  assert.deepEqual([sent(), done()], [[['intercept', true]], []]);
+  opened({ frameId: 'F2', mode: 'selectSingle', backendNodeId: 7 });
+  assert.ok(await until(() => done().length === 1));
+  assert.deepEqual(done(), [{ filled: false, reason: 'other_frame' }]);
+  assert.deepEqual(sent(), [['intercept', true], ['intercept', false]]);
+  await cdp.call('KBrowser.armFileChooser', { name: 'hello.txt', frameId: 'F1' }, sessionId);
+  opened({ frameId: 'F1', mode: 'selectSingle' }); // showOpenFilePicker: no input element
+  assert.ok(await until(() => done().length === 2));
+  assert.deepEqual(done()[1], { filled: false, reason: 'no_input' });
+  assert.deepEqual(sent().slice(2), [['intercept', true], ['intercept', false]]);
+});
+
+test('armFileChooser: the interception ends by itself after a while, at a hand-off, and when the file is gone', async () => {
+  const { cdp, targetId, sessionId, file, sent, opened, done } = await armable();
+  bridge.relay.chooserArmMs = 60;
+  await cdp.call('KBrowser.armFileChooser', { name: 'hello.txt', frameId: 'F1' }, sessionId);
+  assert.ok(await until(() => done().length === 1));
+  assert.deepEqual(done(), [{ filled: false, reason: 'timeout' }]);
+  assert.deepEqual(sent(), [['intercept', true], ['intercept', false]]);
+  bridge.relay.chooserArmMs = 15000;
+  // the tab goes to the user: their own file dialogs must open
+  await cdp.call('KBrowser.armFileChooser', { name: 'hello.txt', frameId: 'F1' }, sessionId);
+  await cdp.call('KBrowser.handoff', { targetId, reason: 'log in' });
+  assert.deepEqual(done()[1], { filled: false, reason: 'handed_off' });
+  assert.deepEqual(sent().slice(2), [['intercept', true], ['intercept', false]]);
+  // the file left the area between the arm and the dialog: nothing is handed to Chrome
+  await cdp.call('KBrowser.armFileChooser', { name: 'hello.txt', frameId: 'F1' }, sessionId);
+  fs.rmSync(file);
+  opened({ frameId: 'F1', mode: 'selectSingle', backendNodeId: 7 });
+  assert.ok(await until(() => done().length === 3));
+  assert.equal(done()[2].reason, 'failed');
+  assert.deepEqual(sent().slice(4), [['intercept', true], ['intercept', false]]);
+  assert.equal(bridge.relay.choosers.size, 0);
+});
+
+test('armFileChooser: a client that leaves while a dialog is awaited takes the interception with it', async () => {
+  const { cdp, sessionId, sent } = await armable();
+  await cdp.call('KBrowser.armFileChooser', { name: 'hello.txt', frameId: 'F1' }, sessionId);
+  await cdp.close();
+  assert.ok(await until(() => bridge.relay.choosers.size === 0));
+  assert.deepEqual(sent(), [['intercept', true], ['intercept', false]]);
 });

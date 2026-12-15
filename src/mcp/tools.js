@@ -123,9 +123,10 @@ export const TOOLS = [
   },
   {
     name: 'files',
-    description: 'Your file area: list it; download a URL on the tab\'s own origin into it (max 25 MB); upload one of its files into a file input (ref).',
+    description: 'Your file area: list it; download a URL on the tab\'s own origin into it (max 25 MB); upload one of its files into a file input (ref), or with chooser: true through a button that opens the file dialog (clicked for real; the dialog never shows).',
     inputSchema: { type: 'object', properties: { action: { enum: ['list', 'download', 'upload'] }, tab, url: { type: 'string' }, ref,
-      name: { type: 'string', description: 'download: a name for the file; upload: a name from files list' } }, required: ['action'] },
+      name: { type: 'string', description: 'download: a name for the file; upload: a name from files list' },
+      chooser: { type: 'boolean', description: 'upload: ref is a button that opens the file dialog. no_file_chooser: none came, the click still went in' } }, required: ['action'] },
   },
   {
     name: 'webmcp',

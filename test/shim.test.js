@@ -267,3 +267,63 @@ test('the real `k-browser mcp`: revoked, then added again and given eval, withou
   }
   assert.equal(child.exitCode, 0);
 });
+
+/** @param {number} pid */
+const running = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('the agent signals the shim: a worker that does not stop is ended at once, not after the usual wait', async () => {
+  const t = setup();
+  t.ctrl({ stubborn: true });
+  await t.init();
+  t.send({ id: 1, method: 'tools/call', params: { name: 'echo', arguments: {} } });
+  const pid = t.body(await t.answer(1)).pid;
+  const t0 = Date.now();
+  const closed = t.shim.close(); // its stdin is closed: this worker stays
+  await sleep(200);
+  assert.ok(running(pid));
+  t.shim.hurry(150); // SIGTERM now (it ignores that too), SIGKILL 150 ms later
+  await closed;
+  assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms: not the 5 s + 5 s of an unhurried stop`);
+  assert.ok(await until(() => !running(pid), 2000));
+  assert.ok(t.log().some((x) => x.sigterm), 'it was asked first');
+});
+
+test('the real `k-browser mcp`, closed the way the MCP client library does while its worker is stuck: no worker is left behind holding stderr', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-shim-orphan-'));
+  const env = { ...process.env, KBROWSER_HOME: home };
+  process.env.KBROWSER_HOME = home;
+  auth.addClient('codex');
+  const child = spawn(process.execPath, [new URL('../src/cli.js', import.meta.url).pathname, 'mcp', '--client', 'codex', '--port', '1'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  /** @type {any[]} */ const out = [];
+  let buf = '';
+  child.stdout.on('data', (d) => {
+    buf += d;
+    for (let i; (i = buf.indexOf('\n')) >= 0;) { out.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); }
+  });
+  child.stderr.resume();
+  /** @param {number} id @param {string} method @param {any} [params] */
+  const rpc = async (id, method, params = {}) => {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    assert.ok(await until(() => out.some((m) => m.id === id), 20_000), method);
+  };
+  /** @type {number} */ let worker = 0;
+  try {
+    await rpc(1, 'initialize', INIT);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+    await rpc(2, 'tools/list');
+    const { execFileSync } = await import('node:child_process');
+    worker = Number(execFileSync('pgrep', ['-P', String(child.pid)]).toString().trim().split('\n')[0]);
+    assert.ok(worker > 0);
+    process.kill(worker, 'SIGSTOP'); // it cannot stop in time (a busy machine, or something it waits for)
+    // every stream of the child closed: with a worker left behind, stderr stays open and this never comes
+    const closed = new Promise((r) => child.once('close', () => r(true)));
+    child.stdin.end();
+    await sleep(300);
+    child.kill('SIGTERM'); // the client library: SIGTERM 2 s after closing stdin, SIGKILL 2 s after that
+    assert.equal(await Promise.race([closed, sleep(3500).then(() => false)]), true, 'the shim and its worker were gone before a SIGKILL would come');
+    assert.equal(running(worker), false);
+  } finally {
+    if (worker && running(worker)) process.kill(worker, 'SIGKILL');
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
+});

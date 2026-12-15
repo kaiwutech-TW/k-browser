@@ -750,6 +750,61 @@ export function drop(tab, ref, text, o = {}) {
   });
 }
 
+// A page may open a file dialog only while the click still counts as the user's own (Chrome: about 5 s).
+const CHOOSER_WAIT_MS = 5000;
+
+/**
+ * Put a file of the client's own file area (by its plain name) into the file dialog a click on the ref opens: for an
+ * upload button whose file input is hidden, or made at the click. The bridge intercepts the dialog, so it is never
+ * shown, and fills only one opened from the frame the ref is in (KBrowser.armFileChooser); the interception ends with
+ * this call whatever happens. The click is a real one: when no dialog comes it has still gone in (no_file_chooser).
+ * @param {Tab} tab @param {string} ref @param {string} name @param {ActOptions} [o]
+ */
+export function chooseFile(tab, ref, name, o = {}) {
+  return tab.input.locked(async () => {
+    const e = tab.entry(ref);
+    const sid = e.stamp.sessionId;
+    /** @type {(outcome: Record<string, any>) => void} */ let settle = () => {};
+    /** @type {Promise<Record<string, any>>} */
+    const done = new Promise((resolve) => { settle = resolve; });
+    const within = (/** @type {number} */ ms) => Promise.race([done, tab.input.sleep(ms).then(() => null)]);
+    const off = tab.client.onEvent((ev) => { if (ev.method === 'KBrowser.fileChooserDone' && ev.sessionId === sid) settle(ev.params); });
+    try {
+      await tab.client.call('KBrowser.armFileChooser', { name, frameId: e.stamp.frameId }, sid);
+      /** @type {Awaited<ReturnType<typeof pointAndPress>>} */ let r;
+      try {
+        r = await sending(tab, () => pointAndPress(tab, ref, o, 1));
+      } catch (err) {
+        await tab.client.call('KBrowser.disarmFileChooser', {}, sid).catch(() => {});
+        throw err;
+      }
+      let outcome = await within(CHOOSER_WAIT_MS);
+      if (!outcome) {
+        const { disarmed } = await tab.client.call('KBrowser.disarmFileChooser', {}, sid);
+        if (!disarmed) outcome = await within(3000); // the bridge is settling it right now: its outcome is on the way
+      }
+      const went = 'The click itself went in: take a new snapshot before going on';
+      if (!outcome || outcome.reason === 'timeout') {
+        throw new SdkError('no_file_chooser', `clicked ${describe(e)}, but the page opened no file dialog within ${CHOOSER_WAIT_MS / 1000} s: nothing was uploaded. `
+          + `${went} (it may have opened a menu that holds the real upload button)`);
+      }
+      if (outcome.filled !== true) {
+        if (outcome.reason === 'handed_off') throw new SdkError('handed_off', 'the tab was handed to the user before a file dialog opened: nothing was uploaded');
+        if (outcome.reason === 'other_frame') {
+          throw new SdkError('unsupported', `clicking ${describe(e)} opened a file dialog from another frame than its own: it was not filled, nothing was uploaded. ${went}`);
+        }
+        if (outcome.reason === 'no_input') {
+          throw new SdkError('unsupported', `clicking ${describe(e)} asked for a file without a file input (a file picker API): K-Browser cannot fill that, nothing was uploaded. ${went}`);
+        }
+        throw new SdkError('result_unknown', `clicking ${describe(e)} opened a file dialog, but putting the file in failed (${String(outcome.message ?? outcome.reason).slice(0, 200)}): read the page before trying again`);
+      }
+      return { action: 'upload', ...r, uploaded: name, multiple: outcome.multiple === true };
+    } finally {
+      off();
+    }
+  });
+}
+
 const DATE_FORMAT = { date: /^(\d{4})-(\d{2})-(\d{2})$/, month: /^(\d{4})-(\d{2})$/ };
 const DATE_PARTS = { date: ['year', 'month', 'day'], month: ['year', 'month'] };
 

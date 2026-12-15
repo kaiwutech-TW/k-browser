@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { TOOLS } from '../../src/mcp/tools.js';
-import { sleep } from '../fakes.js';
+import { packedInfo, sleep } from '../fakes.js';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-pack-'));
@@ -32,8 +32,8 @@ const env = { ...process.env, KBROWSER_HOME: home };
 /** @type {string} */ let tarball;
 
 before(async () => {
-  const packed = JSON.parse(execFileSync('npm', ['pack', '--json', '--pack-destination', root], { cwd: REPO, encoding: 'utf8' }));
-  tarball = path.join(root, packed[0].filename);
+  const packed = packedInfo(execFileSync('npm', ['pack', '--json', '--pack-destination', root], { cwd: REPO, encoding: 'utf8' }));
+  tarball = path.join(root, packed.filename);
   fs.mkdirSync(app);
   fs.writeFileSync(path.join(app, 'package.json'), '{ "name": "kb-pack-check", "private": true }');
   execFileSync('npm', ['install', '--no-audit', '--no-fund', tarball], { cwd: app, stdio: 'ignore' });
@@ -50,7 +50,7 @@ after(() => {
 });
 
 test('the tarball holds the code and the extension, not tests, records or secrets', () => {
-  const files = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: REPO, encoding: 'utf8' }))[0].files.map((/** @type {any} */ f) => f.path);
+  const files = packedInfo(execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: REPO, encoding: 'utf8' })).files.map((f) => f.path);
   assert.ok(files.includes('src/cli.js') && files.includes('extension/manifest.json') && files.includes('package.json'));
   assert.deepEqual(files.filter((/** @type {string} */ f) => /^(test|docs|\.flightwake|\.claude)\//.test(f) || /\.(key|bak)$|pair|token/.test(f)), []);
 });
@@ -119,7 +119,8 @@ test('npx install: the release goes to <home>/app, and the agent, the bridge and
   // the shrinkwrap is in the package and no development package came along. npm follows a package's own shrinkwrap
   // only when it comes from the registry, not from a tarball file like this one: that part is checked after publishing
   const appModules = path.join(kb, 'app', 'node_modules');
-  assert.ok(fs.existsSync(path.join(app, 'npm-shrinkwrap.json')));
+  // npm 12 leaves npm-shrinkwrap.json out of every package, listed in `files` or not; npm 11 packs it
+  assert.ok(fs.existsSync(path.join(app, 'npm-shrinkwrap.json')), 'npm-shrinkwrap.json is not in the package (npm 12 never packs it: pack and publish with npm 11)');
   assert.ok(fs.existsSync(path.join(appModules, 'ws', 'package.json')));
   assert.equal(fs.existsSync(path.join(appModules, 'typescript')), false);
 
