@@ -134,7 +134,7 @@ Chrome 載入 clone 裡的 `extension/` 資料夾，更新用 `k-browser update`
 | `wait_for` | 判斷動作成功沒：畫面變了、網站回應了，或業務結果確認了。 |
 | `network` | 分頁裡的請求，可以要回應內容;秘密會遮掉，不給 header。 |
 | `fetch` | 用分頁的 cookie,對分頁自己的網域做 GET 或 HEAD。 |
-| `files` | agent 自己的檔案區：下載進來、從這裡上傳到檔案欄位；頁面只有上傳按鈕時加 `chooser: true`,由 K-Browser 點按鈕並攔下選檔視窗(不會出現在螢幕上)。 |
+| `files` | agent 自己的檔案區：列出(回覆裡有資料夾位置,要上傳的檔放那裡)、下載進來、從這裡上傳到檔案欄位；頁面只有上傳按鈕時加 `chooser: true`,由 K-Browser 點按鈕並攔下選檔視窗(不會出現在螢幕上)。 |
 | `webmcp` | 網站自己提供的工具(WebMCP,`document.modelContext`):列出並呼叫。網站標為「有後果」(付款、送出)的工具，要你先在 K-Browser 側欄按**允許**。需要在 Chrome 開啟 WebMCP。 |
 | `screenshot` | 可見頁面或某個元素的 PNG,不會存檔。可以對個別 client 關掉。 |
 | `needs_human` | 把分頁交給你(登入、驗證碼、決定)。agent 在同一輪裡等，你在 K-Browser 小視窗按「**交還**」它就接著做，不用回對話說。如果 agent 中途停了(例如你中斷它),再跟它說一聲做完了。 |
@@ -153,6 +153,8 @@ Chrome 載入 clone 裡的 `extension/` 資料夾，更新用 `k-browser update`
 | 更新 K-Browser | `k-browser update`(npx 安裝：裝最新版;git clone:git pull、`npm ci`;兩種都會重開橋接),接著在每個 Chrome 設定檔的 `chrome://extensions` 按 K-Browser 的 ↻(不要移除) |
 | 重開橋接 | `k-browser service restart` |
 | 列出 / 新增 / 移除 client | `k-browser client list`、`client add <名稱>`、`client remove <名稱>` |
+| client 的檔案區 | `k-browser client area <名稱>` 印出資料夾。`client remove` 會一併拿掉空的檔案區;裡面有檔案就保留,加 `--files` 才一起刪 |
+| 同一種 agent 有好幾個 | 每個各建一個 client(`client add <名稱>`,啟動時用 `mcp --client <名稱>`):檔案區、分頁、動作紀錄都各自分開 |
 | 讓某個 client 可以用 `eval` | `k-browser client set <名稱> --eval on`(下一次呼叫起生效) |
 | 管理已配對的 Chrome 設定檔 | `k-browser profile list`、`rename <舊> <新>`、`remove <名稱>`、`default <名稱>` |
 | 給 CDP 程式端點 | `k-browser endpoint <名稱>`(端點裡含 token,不要貼到別處) |

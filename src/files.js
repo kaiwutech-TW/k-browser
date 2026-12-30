@@ -14,18 +14,45 @@ export const MAX_DOWNLOAD = 25 * 1024 * 1024;
 
 export class FilesError extends Error {}
 
-/** A client's file area, created private; a link in its place is refused. @param {string} principal */
-export function areaOf(principal) {
+/** @param {string} principal @returns {{ root: string, dir: string }} */
+function places(principal) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(principal)) throw new FilesError('bad principal');
   const root = path.join(auth.home(), 'files');
-  const dir = path.join(root, principal);
+  return { root, dir: path.join(root, principal) };
+}
+
+/** A real directory of ours (never a link), or an error; null when nothing is there. @param {string} d */
+function ours(d) {
+  const st = fs.lstatSync(d, { throwIfNoEntry: false });
+  if (st && (!st.isDirectory() || st.uid !== process.getuid?.())) throw new FilesError(`${d} is not a directory of ours: left alone`);
+  return st ?? null;
+}
+
+/** A client's file area, created private; a link in its place is refused. @param {string} principal */
+export function areaOf(principal) {
+  const { root, dir } = places(principal);
   for (const d of [root, dir]) {
     fs.mkdirSync(d, { recursive: true, mode: 0o700 });
-    const st = fs.lstatSync(d);
-    if (!st.isDirectory() || st.uid !== process.getuid?.()) throw new FilesError(`${d} is not a directory of ours: left alone`);
+    ours(d);
     fs.chmodSync(d, 0o700);
   }
   return dir;
+}
+
+/**
+ * Take away the file area of a client that was removed: no client can reach it again (a client added under the same
+ * name gets a new principal). An area never made or empty goes; one that holds anything stays unless `all`, and the
+ * caller says where it is. A link, or a folder that is not ours, in its place is an error and nothing is removed.
+ * @param {string} principal @param {{ all?: boolean }} [o]
+ * @returns {{ dir: string, removed: boolean, held: number }} held: what was in it (removed with it, or still there)
+ */
+export function removeArea(principal, { all = false } = {}) {
+  const { root, dir } = places(principal);
+  if (!ours(root) || !ours(dir)) return { dir, removed: false, held: 0 };
+  const held = fs.readdirSync(dir).length;
+  if (held && !all) return { dir, removed: false, held };
+  fs.rmSync(dir, { recursive: true }); // links inside are unlinked, never followed
+  return { dir, removed: true, held };
 }
 
 /** A plain file name, or an error. @param {unknown} name */

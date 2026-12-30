@@ -101,3 +101,61 @@ test('kav <dir>: only a Kav checkout with its .venv; off removes it', () => {
   assert.equal(run('off').status, 0);
   assert.equal(run().stdout.trim(), '(not set)');
 });
+
+test('client add never prints the token; client area prints the folder; client remove takes an empty area, keeps a full one unless --files', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-cli-'));
+  process.env.KBROWSER_HOME = home;
+  /** @param {string[]} a */
+  const run = (...a) => spawnSync(process.execPath, [CLI, ...a], { env: { ...process.env, KBROWSER_HOME: home }, encoding: 'utf8' });
+  /** @param {string} name */
+  const rec = (name) => /** @type {any} */ (auth.clientRecord(name));
+
+  const added = run('client', 'add', 'poster');
+  assert.equal(added.status, 0, added.stderr);
+  const { token, principal } = rec('poster');
+  assert.match(added.stdout, /^poster: added \(.*mcp --client poster.*endpoint poster/);
+  assert.ok(!(added.stdout + added.stderr).includes(token), 'the token is not printed');
+  const again = run('client', 'add', 'poster');
+  assert.match(again.stdout, /^poster: already there/);
+  assert.ok(!again.stdout.includes(token));
+  assert.deepEqual([rec('poster').token, rec('poster').principal], [token, principal], 'adding again changes nothing');
+  assert.ok(run('endpoint', 'poster').stdout.includes(token), 'the endpoint is still there for who asks for it');
+
+  const area = path.join(home, 'files', principal);
+  const shown = run('client', 'area', 'poster');
+  assert.equal(shown.stdout.trim(), area);
+  assert.ok(fs.statSync(area).isDirectory());
+  assert.notEqual(run('client', 'area', 'nobody').status, 0);
+
+  // empty: goes with the client
+  const gone = run('client', 'remove', 'poster');
+  assert.match(gone.stdout, /^removed /);
+  assert.equal(rec('poster'), null);
+  assert.equal(fs.existsSync(area), false);
+
+  // holding a file: kept, and the answer says where; the client is removed all the same
+  run('client', 'add', 'poster');
+  const area2 = run('client', 'area', 'poster').stdout.trim();
+  assert.notEqual(area2, area, 'a client added again has a new area');
+  fs.writeFileSync(path.join(area2, 'clip.mp4'), 'x');
+  const kept = run('client', 'remove', 'poster');
+  assert.equal(rec('poster'), null);
+  assert.ok(kept.stdout.includes('still holds 1') && kept.stdout.includes(area2) && kept.stdout.includes('--files'), kept.stdout);
+  assert.ok(fs.existsSync(path.join(area2, 'clip.mp4')));
+
+  // --files: the files go too, and only that client's
+  run('client', 'add', 'poster');
+  run('client', 'add', 'other');
+  const area3 = run('client', 'area', 'poster').stdout.trim();
+  const others = run('client', 'area', 'other').stdout.trim();
+  fs.writeFileSync(path.join(area3, 'clip.mp4'), 'x');
+  fs.writeFileSync(path.join(others, 'theirs.mp4'), 'y');
+  const all = run('client', 'remove', 'poster', '--files');
+  assert.match(all.stdout, /removed too/);
+  assert.equal(fs.existsSync(area3), false);
+  assert.ok(fs.existsSync(path.join(others, 'theirs.mp4')) && fs.existsSync(path.join(area2, 'clip.mp4')), 'nothing else was touched');
+  assert.match(run('client', 'remove', 'poster').stdout, /no such client/);
+  assert.notEqual(run('client', 'remove', '--files').status, 0, 'a flag is not a name');
+  assert.ok(rec('other'));
+});
+

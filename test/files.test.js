@@ -35,3 +35,46 @@ test('a client added again under the same name gets a new file area: the old fil
   assert.throws(() => files.existing(now, 'report.txt'), files.FilesError, 'what the bridge checks before an upload');
   assert.ok(!fs.existsSync(path.join(auth.home(), 'files', 'agent')), 'never a directory named after the client');
 });
+
+test('files list names the folder of the area, so the agent knows where to put a file without reading its client record', async () => {
+  auth.addClient('agent');
+  const { principal, token } = /** @type {any} */ (auth.clientRecord('agent'));
+  const r = await session('agent').call('files', { action: 'list' });
+  const h = head(r);
+  assert.equal(h.dir, path.join(/** @type {string} */ (process.env.KBROWSER_HOME), 'files', principal));
+  assert.ok(fs.statSync(h.dir).isDirectory() && (fs.statSync(h.dir).mode & 0o777) === 0o700);
+  assert.ok(!JSON.stringify(r).includes(token));
+  fs.writeFileSync(path.join(h.dir, 'clip.mp4'), 'x');
+  assert.deepEqual(head(await session('agent').call('files', { action: 'list' })).files, [{ name: 'clip.mp4', size: 1 }]);
+});
+
+test('removeArea: never made or empty goes; holding anything stays unless all; a link or a stranger in its place is left alone', () => {
+  const root = path.join(/** @type {string} */ (process.env.KBROWSER_HOME), 'files');
+  assert.deepEqual(files.removeArea('aaaa'), { dir: path.join(root, 'aaaa'), removed: false, held: 0 });
+  assert.equal(fs.existsSync(root), false, 'asking about an area makes nothing');
+
+  const empty = files.areaOf('bbbb');
+  assert.deepEqual(files.removeArea('bbbb'), { dir: empty, removed: true, held: 0 });
+  assert.equal(fs.existsSync(empty), false);
+
+  const full = files.areaOf('cccc');
+  const other = files.areaOf('dddd');
+  fs.writeFileSync(path.join(full, 'a.txt'), 'a');
+  fs.writeFileSync(path.join(other, 'keep.txt'), 'k');
+  fs.symlinkSync(path.join(other, 'keep.txt'), path.join(full, 'link')); // a link inside is unlinked, its target stays
+  assert.deepEqual(files.removeArea('cccc'), { dir: full, removed: false, held: 2 });
+  assert.ok(fs.existsSync(path.join(full, 'a.txt')));
+  assert.deepEqual(files.removeArea('cccc', { all: true }), { dir: full, removed: true, held: 2 });
+  assert.equal(fs.existsSync(full), false);
+  assert.equal(fs.readFileSync(path.join(other, 'keep.txt'), 'utf8'), 'k', 'only that client\'s area went');
+
+  // a link where the area should be: the folder it points to is never emptied
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-elsewhere-'));
+  fs.writeFileSync(path.join(elsewhere, 'precious.txt'), 'p');
+  fs.symlinkSync(elsewhere, path.join(root, 'eeee'));
+  assert.throws(() => files.removeArea('eeee', { all: true }), files.FilesError);
+  assert.ok(fs.existsSync(path.join(elsewhere, 'precious.txt')));
+  assert.throws(() => files.removeArea('../clients', { all: true }), files.FilesError);
+  assert.throws(() => files.removeArea('', { all: true }), files.FilesError);
+});
+

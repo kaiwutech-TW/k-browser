@@ -13,6 +13,8 @@ description: 平常會用到的 k-browser 指令，以及側邊面板能改什�
 | 更新 K-Browser | `k-browser update`(npx 安裝：裝最新版;git clone:git pull、`npm ci`;兩種都會重開橋接),接著在每個 Chrome 設定檔的 `chrome://extensions` 按 K-Browser 的 ↻(不要移除) |
 | 重開橋接 | `k-browser service restart` |
 | 列出 / 新增 / 移除 client | `k-browser client list`、`client add <名稱>`、`client remove <名稱>` |
+| client 的檔案區 | `k-browser client area <名稱>` 印出資料夾。`client remove` 會一併拿掉空的檔案區;裡面有檔案就保留,加 `--files` 才一起刪 |
+| 同一種 agent 有好幾個 | 每個各建一個 client(`client add <名稱>`,啟動時用 `mcp --client <名稱>`):檔案區、分頁、動作紀錄都各自分開 |
 | 讓某個 client 可以用 `eval` | `k-browser client set <名稱> --eval on`(下一次呼叫起生效) |
 | 管理已配對的 Chrome 設定檔 | `k-browser profile list`、`rename <舊> <新>`、`remove <名稱>`、`default <名稱>` |
 | 給 CDP 程式端點 | `k-browser endpoint <名稱>`(網址裡含 token,不要貼到別處) |

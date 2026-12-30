@@ -553,7 +553,7 @@ export class McpSession {
     if (name === 'run_flow') return this.#runFlow(a, signal);
     if (name === 'status') return this.#status();
     if (name === 'learnings') return this.#learnings(a);
-    if (name === 'files' && a.action === 'list') return { head: { files: files.list(this.#area()) } };
+    if (name === 'files' && a.action === 'list') return { head: { dir: files.areaOf(this.#area()), files: files.list(this.#area()) } };
     if (name === 'tabs' && a.action === 'close' && a.space !== undefined && a.tab === undefined) return this.#closeSpace(a.space);
     if (name === 'tabs' && a.action !== 'close') return this.#tabs(a);
     if (name !== 'tabs' && !TAB_TOOLS.has(name)) throw new ToolError('unknown_tool', `no tool ${JSON.stringify(name)}`);

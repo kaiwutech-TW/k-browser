@@ -1,6 +1,6 @@
 {
   "name": "k-browser",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "description": "Drive your real, signed-in Chrome from local agents (Claude Code, Codex, Antigravity, Kav) through a CDP-compatible endpoint.",
   "type": "module",
   "license": "MIT",
@@ -29,7 +29,7 @@
     "typecheck": "tsc -p jsconfig.json",
     "check": "npm run typecheck && npm test",
     "test:pack": "node --test --test-timeout=300000 test/release/",
-    "prepublishOnly": "npm run check"
+    "prepublishOnly": "npm run check && node test/prepublish-check.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",

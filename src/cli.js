@@ -9,6 +9,7 @@ import readline from 'node:readline/promises';
 import { readConfig } from './activity.js';
 import * as auth from './auth.js';
 import * as decisions from './decisions.js';
+import * as files from './files.js';
 import * as learnings from './learnings.js';
 import * as model from './model.js';
 import * as profiles from './profiles.js';
@@ -35,7 +36,9 @@ const USAGE = `usage: k-browser [--port N] <command>
   pair [--rotate]        show (or rotate) the extension pairing code (one code for every Chrome profile)
   profile list | rename <old> <new> | remove <name> | default <name>
                          the Chrome profiles paired with this bridge
-  client add|remove|list [name]   named client tokens (one per agent / program)
+  client add|remove|list [name]   named clients (one per agent / program): each has its own token, tabs and file area
+  client remove <name> [--files]  an empty file area goes with it; one holding files is kept unless --files
+  client area <name>     print the folder of that client's file area (what its agent uploads from)
   client set <name> --eval on|off   let that client use the eval tool (off by default)
   endpoint <name>        print a client's CDP endpoint (for KFW_CDP etc.)
   mcp --client <name>    MCP server on stdio (the token is read from the client's file); it follows updates and
@@ -146,9 +149,31 @@ export async function main(argv) {
         console.log(`${name}: eval ${v} (in force from that agent's next K-Browser call)`);
         return 0;
       }
-      if (!name || !['add', 'remove'].includes(action)) break;
-      if (action === 'add') console.log(endpoint(port, auth.addClient(name)));
-      else console.log(auth.removeClient(name) ? 'removed (connections close within a second)' : 'no such client');
+      if (!name || name.startsWith('--') || !['add', 'remove', 'area'].includes(action)) break;
+      const principal = auth.clientRecord(name)?.principal;
+      if (action === 'add') {
+        // never the endpoint: it holds the token, and this line ends up in setup logs (`endpoint <name>` prints it)
+        auth.addClient(name);
+        console.log(`${name}: ${principal ? 'already there' : 'added'} (for an agent: k-browser mcp --client ${name}; its CDP endpoint, which holds its token: k-browser endpoint ${name})`);
+        return 0;
+      }
+      if (typeof principal !== 'string') {
+        console.log('no such client');
+        return action === 'area' ? 1 : 0;
+      }
+      if (action === 'area') {
+        console.log(files.areaOf(principal));
+        return 0;
+      }
+      auth.removeClient(name);
+      console.log('removed (connections close within a second)');
+      try {
+        const area = files.removeArea(principal, { all: rest.includes('--files') });
+        if (area.removed && area.held) console.log(`its file area (${area.held} in it) was removed too`);
+        else if (area.held) console.log(`its file area still holds ${area.held}: kept at ${area.dir} (no client reaches it any more; --files would have removed it too)`);
+      } catch (e) {
+        console.error(`its file area was left alone: ${/** @type {Error} */ (e).message}`);
+      }
       return 0;
     }
     case 'endpoint': {
